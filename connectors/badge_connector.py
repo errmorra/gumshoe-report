@@ -3,45 +3,36 @@ Badge Connector — fetches physical access events from the access control syste
 
 Live mode  : calls the badge/access-control REST API
 Mock mode  : returns realistic synthetic events
+Fallback   : if BADGE_API_BASE / BADGE_API_KEY are not set, mock data is used
 """
 
-import os
 import random
 import requests
-from datetime import datetime, timedelta
+from datetime import datetime
+
+from connectors.base import BaseConnector
 
 
-class BadgeConnector:
+class BadgeConnector(BaseConnector):
     """Fetches badge swipe events (entry/exit, door access)."""
 
-    BADGE_API_BASE = os.getenv("BADGE_API_BASE", "https://access.internal/api/v1")
-    BADGE_API_KEY  = os.getenv("BADGE_API_KEY",  "CHANGEME")
-
-    def __init__(self, mock: bool = True):
-        self.mock = mock
-
-    def fetch(self, username: str, since: datetime) -> list[dict]:
-        if self.mock:
-            return self._mock_data(username, since)
-        return self._live_fetch(username, since)
+    NAME     = "Badge Access"
+    ENV_BASE = "BADGE_API_BASE"
+    ENV_KEY  = "BADGE_API_KEY"
 
     # ── live ──────────────────────────────────────────────────────────────────
     def _live_fetch(self, username: str, since: datetime) -> list[dict]:
-        url = f"{self.BADGE_API_BASE}/access-events"
+        url = f"{self.api_base}/access-events"
         params = {"employee_id": username, "since": since.isoformat()}
-        headers = {"X-API-Key": self.BADGE_API_KEY}
-        try:
-            resp = requests.get(url, params=params, headers=headers, timeout=10)
-            resp.raise_for_status()
-            return [self._normalise(e) for e in resp.json().get("events", [])]
-        except requests.RequestException as exc:
-            print(f"[Badge] API error: {exc}")
-            return []
+        headers = {"X-API-Key": self.api_key}
+        resp = requests.get(url, params=params, headers=headers, timeout=10)
+        resp.raise_for_status()
+        return [self._normalise(e) for e in resp.json().get("events", [])]
 
-    @staticmethod
-    def _normalise(raw: dict) -> dict:
+    @classmethod
+    def _normalise(cls, raw: dict) -> dict:
         return {
-            "timestamp": raw.get("event_time", ""),
+            "timestamp": cls._clean_timestamp(raw.get("event_time", "")),
             "location":  raw.get("door_name", raw.get("location", "UNKNOWN")),
             "direction": "ENTRY" if raw.get("direction") in ("in", "entry") else "EXIT",
             "result":    "GRANTED" if raw.get("access_result") in ("granted", "ok") else "DENIED",
@@ -52,7 +43,6 @@ class BadgeConnector:
         random.seed(hash(username + "badge") % 2**31)
 
         events = []
-        t = since.replace(hour=8, minute=22, second=0, microsecond=0)
 
         schedule = [
             # (hour, min, location, direction, result)
