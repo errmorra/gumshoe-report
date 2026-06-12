@@ -1,0 +1,35 @@
+# GumShoe Report — example risk configuration
+#
+# Copy this file (e.g. to myorg.toml), tune the values for your organisation,
+# and run:  gumshoe jdoe --config myorg.toml
+#
+# Every key is optional; anything you omit keeps the built-in default shown
+# below. Unknown keys are rejected so typos don't silently revert to defaults.
+
+# Business hours window. Events at or after `after_hours_start` (24h clock)
+# or before `after_hours_end` are treated as after-hours.
+after_hours_start = 20   # 8 pm
+after_hours_end   = 6    # 6 am
+
+# Outbound web transfers above this many bytes trigger the data-spike rule.
+upload_threshold_bytes = 50000000   # 50 MB
+
+# Total pages printed in the window above this count trigger the bulk-print rule.
+bulk_print_pages = 200
+
+# Case-insensitive substrings that mark a printed document as sensitive.
+sensitive_keywords = [
+    "confidential", "classified", "employee", "ssn", "database",
+    "export", "source", "ip_transfer", "salary", "customer",
+]
+
+# Proxy categories considered high-risk for data exfiltration (exact match).
+exfil_categories = [
+    "Cloud Storage", "File Sharing", "Anonymizer", "Data Exfil",
+]
+
+# Badge locations containing any of these substrings (case-insensitive)
+# count as restricted areas.
+restricted_locations = [
+    "SERVER ROOM", "RESTRICTED", "DATA CENTER", "EXECUTIVE",
+]
