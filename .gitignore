@@ -4,20 +4,12 @@ __pycache__/
 *.pyo
 *.pyd
 *.so
-.Python
 *.egg
 *.egg-info/
 dist/
 build/
-eggs/
 .eggs/
-lib/
-lib64/
 wheels/
-sdist/
-var/
-*.manifest
-*.spec
 
 # Virtual environments
 .env
@@ -25,13 +17,16 @@ var/
 env/
 venv/
 ENV/
-env.bak/
-venv.bak/
 
 # GumShoe outputs — don't commit generated reports
-reports/
-*.pdf
-*.json
+output/
+gumshoe_*.pdf
+gumshoe_*.json
+
+# Pytest
+.pytest_cache/
+.coverage
+htmlcov/
 
 # IDE
 .vscode/
@@ -41,11 +36,7 @@ reports/
 
 # OS
 .DS_Store
-.DS_Store?
 ._*
-.Spotlight-V100
-.Trashes
-ehthumbs.db
 Thumbs.db
 
 # Secrets / API keys — NEVER commit these
@@ -53,8 +44,3 @@ Thumbs.db
 .env.production
 secrets.yaml
 config.local.py
-
-# Pytest
-.pytest_cache/
-.coverage
-htmlcov/

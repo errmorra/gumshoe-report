@@ -3,29 +3,22 @@ AD Connector — fetches login events from Active Directory / SIEM API.
 
 Live mode  : calls your org's AD/SIEM REST endpoint (configure via env vars)
 Mock mode  : returns a realistic synthetic dataset for the target user
+Fallback   : if AD_API_BASE / AD_API_KEY are not set, mock data is used
 """
 
-import os
 import random
 import requests
 from datetime import datetime, timedelta
 
+from connectors.base import BaseConnector
 
-class ADConnector:
+
+class ADConnector(BaseConnector):
     """Fetches user login events from Active Directory / SIEM."""
 
-    AD_API_BASE = os.getenv("AD_API_BASE", "https://siem.internal/api/v1")
-    AD_API_KEY  = os.getenv("AD_API_KEY",  "CHANGEME")
-
-    def __init__(self, mock: bool = True):
-        self.mock = mock
-
-    # ── public ────────────────────────────────────────────────────────────────
-    def fetch(self, username: str, since: datetime) -> list[dict]:
-        """Return list of login event dicts for *username* since *since*."""
-        if self.mock:
-            return self._mock_data(username, since)
-        return self._live_fetch(username, since)
+    NAME     = "AD Logins"
+    ENV_BASE = "AD_API_BASE"
+    ENV_KEY  = "AD_API_KEY"
 
     # ── live API ──────────────────────────────────────────────────────────────
     def _live_fetch(self, username: str, since: datetime) -> list[dict]:
@@ -33,29 +26,25 @@ class ADConnector:
         Example call against a SIEM / AD event log API.
         Adapt the endpoint, headers, and JSON parsing to your environment.
         """
-        url = f"{self.AD_API_BASE}/events/logins"
+        url = f"{self.api_base}/events/logins"
         params = {
             "user":       username,
             "since":      since.isoformat(),
             "event_type": "logon,logoff,failed_logon",
             "limit":      500,
         }
-        headers = {"X-API-Key": self.AD_API_KEY, "Accept": "application/json"}
+        headers = {"X-API-Key": self.api_key, "Accept": "application/json"}
 
-        try:
-            resp = requests.get(url, params=params, headers=headers, timeout=10)
-            resp.raise_for_status()
-            raw = resp.json().get("events", [])
-            return [self._normalise(e) for e in raw]
-        except requests.RequestException as exc:
-            print(f"[AD] API error: {exc}")
-            return []
+        resp = requests.get(url, params=params, headers=headers, timeout=10)
+        resp.raise_for_status()
+        raw = resp.json().get("events", [])
+        return [self._normalise(e) for e in raw]
 
-    @staticmethod
-    def _normalise(raw: dict) -> dict:
+    @classmethod
+    def _normalise(cls, raw: dict) -> dict:
         """Map vendor-specific field names to our schema."""
         return {
-            "timestamp":   raw.get("event_time", raw.get("timestamp", "")),
+            "timestamp":   cls._clean_timestamp(raw.get("event_time", raw.get("timestamp", ""))),
             "workstation": raw.get("computer_name", raw.get("workstation", "UNKNOWN")),
             "source_ip":   raw.get("ip_address", raw.get("source_ip", "0.0.0.0")),
             "result":      "SUCCESS" if raw.get("logon_result") in ("0x0", "success") else "FAILURE",

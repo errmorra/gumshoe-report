@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from datetime import datetime
 from engine.risk_engine import RiskEngine
+from engine.config import RiskConfig
 
 NOW    = datetime.now()
 engine = RiskEngine()
@@ -107,6 +108,83 @@ class TestPrintingRules(unittest.TestCase):
         self.assertEqual(
             sc("u", [], [], [], [_print_job(hour=23)]) -
             sc("u", [], [], [], [_print_job(hour=10)]), 10)
+
+
+class TestIPClassification(unittest.TestCase):
+    def test_public_172_block_is_external(self):
+        # Only 172.16.0.0/12 is RFC 1918 — 172.5.x.x is a public address.
+        self.assertEqual(
+            sc("u", [_login(ip="172.5.1.1")], [], [], []) -
+            sc("u", [_login(ip="172.16.0.1")], [], [], []), 20)
+
+    def test_rfc1918_addresses_are_internal(self):
+        for ip in ("10.0.0.1", "172.31.255.254", "192.168.1.1"):
+            r = engine.score("u", [_login(ip=ip)], [], [], [])
+            self.assertEqual(r["indicators"], [], f"{ip} should be internal")
+
+    def test_unparseable_ip_treated_as_external(self):
+        self.assertEqual(
+            sc("u", [_login(ip="not-an-ip")], [], [], []) -
+            sc("u", [_login(ip="10.0.0.1")], [], [], []), 20)
+
+
+class TestTimestampParsing(unittest.TestCase):
+    def test_iso_8601_timestamps_supported(self):
+        late = _login(hour=23); late["timestamp"] = late["timestamp"].replace(" ", "T")
+        day  = _login(hour=10); day["timestamp"]  = day["timestamp"].replace(" ", "T")
+        self.assertEqual(sc("u", [late], [], [], []) - sc("u", [day], [], [], []), 10)
+
+    def test_unparseable_timestamp_does_not_crash(self):
+        e = _login(); e["timestamp"] = "garbage"
+        r = engine.score("u", [e], [], [], [])
+        self.assertEqual(r["risk_level"], "LOW")
+
+
+class TestRestrictedLocationRule(unittest.TestCase):
+    def test_granted_restricted_access_not_penalised(self):
+        granted_restricted = sc("u", [], [], [_badge(location="SERVER ROOM")], [])
+        granted_normal     = sc("u", [], [], [_badge(location="Floor 1")], [])
+        self.assertEqual(granted_restricted, granted_normal)
+
+    def test_denied_restricted_access_adds_extra_5(self):
+        denied_normal     = sc("u", [], [], [_badge(result="DENIED", location="Floor 1")], [])
+        denied_restricted = sc("u", [], [], [_badge(result="DENIED", location="SERVER ROOM")], [])
+        self.assertEqual(denied_restricted - denied_normal, 5)
+
+
+class TestCorrelationRules(unittest.TestCase):
+    def test_login_without_badge_entry_adds_15(self):
+        with_entry = sc("u", [_login()], [], [_badge()], [])
+        no_entry   = sc("u", [_login()], [], [_badge(direction="EXIT")], [])
+        self.assertEqual(no_entry - with_entry, 15)
+
+    def test_missing_badge_data_does_not_trigger_correlation(self):
+        r = engine.score("u", [_login()], [], [], [])
+        self.assertEqual(r["risk_score"], 0)
+
+    def test_exfil_staging_combo_adds_10(self):
+        combo = sc("u", [], [_proxy(mb=100)], [], [_print_job(doc="employee_ssn.pdf")])
+        self.assertEqual(combo, 25 + 20 + 10)
+
+    def test_large_upload_alone_no_combo(self):
+        self.assertEqual(sc("u", [], [_proxy(mb=100)], [], []), 25)
+
+
+class TestConfigurableThresholds(unittest.TestCase):
+    def test_custom_upload_threshold(self):
+        eng = RiskEngine(config=RiskConfig(upload_threshold_bytes=10_000_000))
+        r = eng.score("u", [], [_proxy(mb=20)], [], [])
+        self.assertEqual(r["risk_score"], 25)
+
+    def test_custom_after_hours(self):
+        eng = RiskEngine(config=RiskConfig(after_hours_start=18, after_hours_end=8))
+        r = eng.score("u", [_login(hour=19)], [], [], [])
+        self.assertEqual(r["risk_score"], 10)
+
+    def test_custom_sensitive_keywords(self):
+        eng = RiskEngine(config=RiskConfig(sensitive_keywords=("blueprint",)))
+        r = eng.score("u", [], [], [], [_print_job(doc="Blueprint_v2.pdf")])
+        self.assertEqual(r["risk_score"], 20)
 
 
 class TestIndicatorOutput(unittest.TestCase):

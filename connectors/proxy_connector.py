@@ -3,45 +3,36 @@ Proxy Connector — fetches web browsing history from the corporate proxy / CASB
 
 Live mode  : calls your proxy/CASB REST API (configure via env vars)
 Mock mode  : returns a realistic synthetic dataset for the target user
+Fallback   : if PROXY_API_BASE / PROXY_API_KEY are not set, mock data is used
 """
 
-import os
 import random
 import requests
 from datetime import datetime, timedelta
 
+from connectors.base import BaseConnector
 
-class ProxyConnector:
+
+class ProxyConnector(BaseConnector):
     """Fetches web proxy events (URLs visited, data transferred)."""
 
-    PROXY_API_BASE = os.getenv("PROXY_API_BASE", "https://proxy.internal/api/v2")
-    PROXY_API_KEY  = os.getenv("PROXY_API_KEY",  "CHANGEME")
-
-    def __init__(self, mock: bool = True):
-        self.mock = mock
-
-    def fetch(self, username: str, since: datetime) -> list[dict]:
-        if self.mock:
-            return self._mock_data(username, since)
-        return self._live_fetch(username, since)
+    NAME     = "Web Proxy"
+    ENV_BASE = "PROXY_API_BASE"
+    ENV_KEY  = "PROXY_API_KEY"
 
     # ── live ──────────────────────────────────────────────────────────────────
     def _live_fetch(self, username: str, since: datetime) -> list[dict]:
-        url = f"{self.PROXY_API_BASE}/logs"
+        url = f"{self.api_base}/logs"
         params = {"user": username, "from": since.isoformat(), "limit": 1000}
-        headers = {"Authorization": f"Bearer {self.PROXY_API_KEY}"}
-        try:
-            resp = requests.get(url, params=params, headers=headers, timeout=15)
-            resp.raise_for_status()
-            return [self._normalise(e) for e in resp.json().get("records", [])]
-        except requests.RequestException as exc:
-            print(f"[Proxy] API error: {exc}")
-            return []
+        headers = {"Authorization": f"Bearer {self.api_key}"}
+        resp = requests.get(url, params=params, headers=headers, timeout=15)
+        resp.raise_for_status()
+        return [self._normalise(e) for e in resp.json().get("records", [])]
 
-    @staticmethod
-    def _normalise(raw: dict) -> dict:
+    @classmethod
+    def _normalise(cls, raw: dict) -> dict:
         return {
-            "timestamp":          raw.get("time", ""),
+            "timestamp":          cls._clean_timestamp(raw.get("time", "")),
             "domain":             raw.get("host", raw.get("domain", "")),
             "category":           raw.get("category", "Uncategorized"),
             "bytes_transferred":  int(raw.get("bytes", 0)),

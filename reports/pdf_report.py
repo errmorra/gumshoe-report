@@ -4,6 +4,8 @@ PDF Report Generator — produces a formatted investigation report using ReportL
 
 from datetime import datetime
 
+from engine.config import RiskConfig
+
 from reportlab.lib.pagesizes     import letter
 from reportlab.lib.styles        import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.units         import inch
@@ -181,15 +183,18 @@ def _header_footer(canvas, doc):
 
 
 def generate_pdf_report(
-    username:     str,
-    since:        datetime,
-    ad_data:      list,
-    proxy_data:   list,
-    badge_data:   list,
-    printer_data: list,
-    risk_report:  dict,
-    output_path:  str,
+    username:      str,
+    since:         datetime,
+    ad_data:       list,
+    proxy_data:    list,
+    badge_data:    list,
+    printer_data:  list,
+    risk_report:   dict,
+    output_path:   str,
+    source_status: dict | None = None,
+    config:        RiskConfig | None = None,
 ):
+    config = config or RiskConfig()
     doc = SimpleDocTemplate(
         output_path,
         pagesize=letter,
@@ -235,22 +240,6 @@ def generate_pdf_report(
     story.append(Spacer(1, 12))
 
     if risk_report["indicators"]:
-        ind_rows = []
-        for ind in risk_report["indicators"]:
-            sev = ind["severity"]
-            sev_clr = "#C0392B" if sev == "HIGH" else ("#E67E22" if sev == "MEDIUM" else "#27AE60")
-            ind_rows.append([
-                Paragraph(f'<font color="{sev_clr}"><b>{sev}</b></font>', styles["table_cell"]),
-                Paragraph(ind["category"],    styles["table_cell"]),
-                Paragraph(ind["description"], styles["table_cell"]),
-            ])
-        ind_tbl = _data_table(
-            ["SEVERITY", "CATEGORY", "INDICATOR DESCRIPTION"],
-            [],
-            styles,
-            col_widths=[0.85*inch, 1.1*inch, 4.55*inch],
-        )
-        # rebuild with coloured rows
         header_row = [Paragraph(h, styles["table_header"]) for h in ["SEVERITY", "CATEGORY", "INDICATOR DESCRIPTION"]]
         ind_data = [header_row] + [
             [
@@ -260,8 +249,8 @@ def generate_pdf_report(
             ]
             for i in risk_report["indicators"]
         ]
-        ind_tbl2 = Table(ind_data, colWidths=[0.85*inch, 1.1*inch, 4.55*inch], repeatRows=1)
-        ind_tbl2.setStyle(TableStyle([
+        ind_tbl = Table(ind_data, colWidths=[0.85*inch, 1.1*inch, 4.55*inch], repeatRows=1)
+        ind_tbl.setStyle(TableStyle([
             ("BACKGROUND",    (0,0),  (-1,0),  CLR_SLATE),
             ("TEXTCOLOR",     (0,0),  (-1,0),  CLR_WHITE),
             ("FONTNAME",      (0,0),  (-1,0),  "Helvetica-Bold"),
@@ -273,9 +262,61 @@ def generate_pdf_report(
             ("BOTTOMPADDING", (0,0),  (-1,-1), 5),
             ("LEFTPADDING",   (0,0),  (-1,-1), 6),
         ]))
-        story.append(ind_tbl2)
+        story.append(ind_tbl)
     else:
         story.append(Paragraph("No suspicious indicators detected.", styles["body"]))
+
+    # ── Data Source Status ────────────────────────────────────────────────────
+    if source_status:
+        story.append(Spacer(1, 14))
+        story.append(Paragraph("  DATA SOURCE STATUS", styles["section"]))
+        story.append(Spacer(1, 4))
+
+        STATUS_LABELS = {
+            "ok":            ("LIVE",           "#27AE60"),
+            "mock":          ("SIMULATED",      "#2980B9"),
+            "mock-fallback": ("MOCK FALLBACK",  "#E67E22"),
+            "failed":        ("FAILED",         "#C0392B"),
+        }
+        header_row = [Paragraph(h, styles["table_header"])
+                      for h in ["SOURCE", "STATUS", "EVENTS", "NOTE"]]
+        status_rows = []
+        for src in source_status.values():
+            label, clr = STATUS_LABELS.get(src["status"], (src["status"].upper(), "#2C3E50"))
+            status_rows.append([
+                Paragraph(src["name"], styles["table_cell"]),
+                Paragraph(f'<font color="{clr}"><b>{label}</b></font>', styles["table_cell"]),
+                Paragraph(str(src["events"]), styles["table_cell"]),
+                Paragraph(src.get("error") or "—", styles["table_cell"]),
+            ])
+        status_tbl = Table([header_row] + status_rows,
+                           colWidths=[1.2*inch, 1.2*inch, 0.7*inch, 3.4*inch],
+                           repeatRows=1)
+        status_tbl.setStyle(TableStyle([
+            ("BACKGROUND",    (0,0), (-1,0),  CLR_SLATE),
+            ("TEXTCOLOR",     (0,0), (-1,0),  CLR_WHITE),
+            ("FONTSIZE",      (0,0), (-1,-1), 8),
+            ("ROWBACKGROUNDS",(0,1), (-1,-1), [CLR_WHITE, CLR_LIGHT_BG]),
+            ("GRID",          (0,0), (-1,-1), 0.4, CLR_BORDER),
+            ("VALIGN",        (0,0), (-1,-1), "MIDDLE"),
+            ("TOPPADDING",    (0,0), (-1,-1), 4),
+            ("BOTTOMPADDING", (0,0), (-1,-1), 4),
+            ("LEFTPADDING",   (0,0), (-1,-1), 5),
+        ]))
+        story.append(status_tbl)
+
+        failed = [s["name"] for s in source_status.values() if s["status"] == "failed"]
+        if failed:
+            warn_style = ParagraphStyle(
+                "Warn", parent=styles["body"],
+                textColor=CLR_RED, fontName="Helvetica-Bold",
+            )
+            story.append(Spacer(1, 6))
+            story.append(Paragraph(
+                f"WARNING: {len(failed)} data source(s) failed ({', '.join(failed)}). "
+                "This report is based on incomplete data and the risk score may be understated.",
+                warn_style,
+            ))
 
     story.append(PageBreak())
 
@@ -325,14 +366,14 @@ def generate_pdf_report(
     story.append(Paragraph("  WEB PROXY — BROWSING HISTORY", styles["section"]))
     story.append(Spacer(1, 4))
     if proxy_data:
-        HIGH_RISK_CATS = {"Cloud Storage", "File Sharing", "Anonymizer", "Data Exfil", "Malware"}
+        high_risk_cats = set(config.exfil_categories) | {"Malware", "Hacking"}
         proxy_rows = []
         for e in proxy_data:
-            cat_clr = "#C0392B" if e["category"] in HIGH_RISK_CATS else (
+            cat_clr = "#C0392B" if e["category"] in high_risk_cats else (
                       "#E67E22" if e["category"] in ("Social Media",) else "#2C3E50")
             mb = e["bytes_transferred"] / 1_048_576
             bytes_str = f"{mb:,.1f} MB" if mb >= 1 else f"{e['bytes_transferred']:,} B"
-            bytes_clr = "#C0392B" if e["bytes_transferred"] > 50_000_000 else "#2C3E50"
+            bytes_clr = "#C0392B" if e["bytes_transferred"] > config.upload_threshold_bytes else "#2C3E50"
             proxy_rows.append([
                 Paragraph(e["timestamp"], styles["table_cell"]),
                 Paragraph(e["domain"], styles["table_cell"]),
@@ -402,11 +443,10 @@ def generate_pdf_report(
     story.append(Spacer(1, 4))
     if printer_data:
         print_rows = []
-        SENSITIVE_KW = ("confidential","classified","employee","ssn","database",
-                        "export","source","ip_transfer","salary","customer")
+        sensitive_kw = tuple(kw.lower() for kw in config.sensitive_keywords)
         for e in printer_data:
             total_p = e["pages"] * e.get("copies", 1)
-            doc_clr = "#C0392B" if any(kw in e["document_name"].lower() for kw in SENSITIVE_KW) else "#2C3E50"
+            doc_clr = "#C0392B" if any(kw in e["document_name"].lower() for kw in sensitive_kw) else "#2C3E50"
             vol_clr = "#C0392B" if total_p > 50 else "#2C3E50"
             print_rows.append([
                 Paragraph(e["timestamp"],   styles["table_cell"]),

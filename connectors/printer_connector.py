@@ -3,45 +3,36 @@ Printer Connector — fetches print-job records from the print management server
 
 Live mode  : calls PaperCut / PrintAudit / CUPS REST API
 Mock mode  : returns synthetic print-job records
+Fallback   : if PRINT_API_BASE / PRINT_API_KEY are not set, mock data is used
 """
 
-import os
 import random
 import requests
-from datetime import datetime, timedelta
+from datetime import datetime
+
+from connectors.base import BaseConnector
 
 
-class PrinterConnector:
+class PrinterConnector(BaseConnector):
     """Fetches print-job metadata (document name, page count, printer)."""
 
-    PRINT_API_BASE = os.getenv("PRINT_API_BASE", "https://printmgr.internal/api/v1")
-    PRINT_API_KEY  = os.getenv("PRINT_API_KEY",  "CHANGEME")
-
-    def __init__(self, mock: bool = True):
-        self.mock = mock
-
-    def fetch(self, username: str, since: datetime) -> list[dict]:
-        if self.mock:
-            return self._mock_data(username, since)
-        return self._live_fetch(username, since)
+    NAME     = "Print Jobs"
+    ENV_BASE = "PRINT_API_BASE"
+    ENV_KEY  = "PRINT_API_KEY"
 
     # ── live ──────────────────────────────────────────────────────────────────
     def _live_fetch(self, username: str, since: datetime) -> list[dict]:
-        url = f"{self.PRINT_API_BASE}/jobs"
+        url = f"{self.api_base}/jobs"
         params = {"username": username, "from_date": since.isoformat()}
-        headers = {"X-API-Key": self.PRINT_API_KEY}
-        try:
-            resp = requests.get(url, params=params, headers=headers, timeout=10)
-            resp.raise_for_status()
-            return [self._normalise(e) for e in resp.json().get("jobs", [])]
-        except requests.RequestException as exc:
-            print(f"[Printer] API error: {exc}")
-            return []
+        headers = {"X-API-Key": self.api_key}
+        resp = requests.get(url, params=params, headers=headers, timeout=10)
+        resp.raise_for_status()
+        return [self._normalise(e) for e in resp.json().get("jobs", [])]
 
-    @staticmethod
-    def _normalise(raw: dict) -> dict:
+    @classmethod
+    def _normalise(cls, raw: dict) -> dict:
         return {
-            "timestamp":     raw.get("submitted_at", ""),
+            "timestamp":     cls._clean_timestamp(raw.get("submitted_at", "")),
             "printer":       raw.get("printer_name", "UNKNOWN"),
             "document_name": raw.get("document", raw.get("job_name", "Unnamed")),
             "pages":         int(raw.get("total_pages", 0)),
