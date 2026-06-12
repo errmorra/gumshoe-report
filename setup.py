@@ -2,19 +2,20 @@ from setuptools import setup, find_packages
 
 setup(
     name="gumshoe-report",
-    version="1.0.0",
-    description="Automated insider threat triage — 24-hour user activity aggregator",
+    version="1.1.0",
+    description="Automated insider threat triage — user activity aggregator",
     long_description=open("README.md").read(),
     long_description_content_type="text/markdown",
-    author="Your Name",
-    author_email="you@yourorg.com",
-    url="https://github.com/YOUR_USERNAME/gumshoe-report",
+    author="Eric Morales",
+    url="https://github.com/errmorra/gumshoe-report",
     license="MIT",
     python_requires=">=3.10",
     packages=find_packages(exclude=["tests*"]),
+    py_modules=["gumshoe"],
     install_requires=[
         "reportlab>=4.0.0",
         "requests>=2.31.0",
+        'tomli>=2.0; python_version < "3.11"',
     ],
     entry_points={
         "console_scripts": [
