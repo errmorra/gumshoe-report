@@ -5,6 +5,27 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [Unreleased]
+
+### Added
+- `--allow-mock-fallback` flag: opt in to substituting simulated data for unconfigured connectors in live mode
+- Per-source `dropped_records` and `truncated` flags in terminal output, the PDF *Data Source Status* table, and the JSON `sources` field, with incomplete-data warnings; `data_complete` now also accounts for them
+- Badge and printer connectors send a result `limit` (1000), matching AD (500) and proxy (1000)
+
+### Changed
+- **Mock fallback is now fail-closed by default**: in live mode an unconfigured connector reports FAILED with no data instead of substituting scored synthetic events (use `--allow-mock-fallback` for the previous behaviour)
+- Mock data is generated inside the requested investigation window at any `--hours` value, with a per-connector `random.Random` seeded via hashlib — deterministic across runs/processes, no global RNG state
+- External-IP detection uses an explicit internal-range allowlist (RFC 1918, loopback, link-local, CGNAT, IPv6 ULA/link-local/loopback); documentation/reserved/unspecified/missing/unparseable addresses are no longer trusted as internal, and the indicator wording says "outside internal ranges (external or unverifiable)"
+
+### Fixed
+- PDF report escapes every interpolated log-derived value (username, domains, document names, locations, indicator text, error strings) — markup payloads no longer crash generation or inject formatting; terminal output strips ANSI/control characters from log-derived fields
+- Config validation rejects bare strings for list settings, booleans in integer settings, and `after_hours_start <= after_hours_end`
+- Connector normalisation is case-insensitive for result/direction/access enums, interprets `mfa_method` false/0/"false"/"none"/null as no MFA, and drops-and-counts individual malformed records instead of failing the whole source
+- Timezone-aware vendor timestamps are converted to local time (offsets are no longer dropped), after-hours rules use the local hour, and the window start is sent to APIs with its timezone offset
+- Live events are filtered client-side to the investigation window, and a full page of API results flags possible truncation instead of silently understating the score
+
+---
+
 ## [1.1.0] — 2026-06-12
 
 ### Added

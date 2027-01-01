@@ -8,6 +8,8 @@
 
 # Business hours window. Events at or after `after_hours_start` (24h clock)
 # or before `after_hours_end` are treated as after-hours.
+# after_hours_start must be greater than after_hours_end (the window
+# wraps midnight); invalid combinations are rejected.
 after_hours_start = 20   # 8 pm
 after_hours_end   = 6    # 6 am
 

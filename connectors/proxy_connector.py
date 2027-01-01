@@ -3,12 +3,12 @@ Proxy Connector — fetches web browsing history from the corporate proxy / CASB
 
 Live mode  : calls your proxy/CASB REST API (configure via env vars)
 Mock mode  : returns a realistic synthetic dataset for the target user
-Fallback   : if PROXY_API_BASE / PROXY_API_KEY are not set, mock data is used
+Fallback   : if PROXY_API_BASE / PROXY_API_KEY are not set the source FAILS
+             (fail-closed) unless --allow-mock-fallback was passed
 """
 
-import random
 import requests
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from connectors.base import BaseConnector
 
@@ -19,28 +19,31 @@ class ProxyConnector(BaseConnector):
     NAME     = "Web Proxy"
     ENV_BASE = "PROXY_API_BASE"
     ENV_KEY  = "PROXY_API_KEY"
+    LIMIT    = 1000
 
     # ── live ──────────────────────────────────────────────────────────────────
-    def _live_fetch(self, username: str, since: datetime) -> list[dict]:
+    def _live_fetch(self, username: str, since: datetime, now: datetime) -> list[dict]:
         url = f"{self.api_base}/logs"
-        params = {"user": username, "from": since.isoformat(), "limit": 1000}
+        params = {"user": username, "from": since.isoformat(), "limit": self.LIMIT}
         headers = {"Authorization": f"Bearer {self.api_key}"}
         resp = requests.get(url, params=params, headers=headers, timeout=15)
         resp.raise_for_status()
-        return [self._normalise(e) for e in resp.json().get("records", [])]
+        return self._process_records(resp.json().get("records", []))
 
     @classmethod
     def _normalise(cls, raw: dict) -> dict:
+        if not isinstance(raw, dict):
+            raise ValueError(f"record is not an object: {raw!r}")
         return {
             "timestamp":          cls._clean_timestamp(raw.get("time", "")),
-            "domain":             raw.get("host", raw.get("domain", "")),
-            "category":           raw.get("category", "Uncategorized"),
-            "bytes_transferred":  int(raw.get("bytes", 0)),
+            "domain":             cls._text(raw.get("host", raw.get("domain")), ""),
+            "category":           cls._text(raw.get("category"), "Uncategorized"),
+            "bytes_transferred":  cls._int_value(raw.get("bytes", 0), "bytes"),
         }
 
     # ── mock ──────────────────────────────────────────────────────────────────
-    def _mock_data(self, username: str, since: datetime) -> list[dict]:
-        random.seed(hash(username + "proxy") % 2**31)
+    def _mock_data(self, username: str, since: datetime, now: datetime) -> list[dict]:
+        rng = self._rng(username)
 
         # (domain, category, typical_bytes)
         normal_sites = [
@@ -61,26 +64,16 @@ class ProxyConnector(BaseConnector):
             ("wetransfer.com",           "File Sharing",   185_000_000),  # large transfer
         ]
 
+        sites = normal_sites + suspicious_sites
         events = []
-        t = since + timedelta(hours=1)
-
-        for domain, cat, b in normal_sites:
-            t += timedelta(minutes=random.randint(20, 75))
+        for i, (domain, cat, typical) in enumerate(sites):
+            fraction = 0.04 + 0.92 * i / (len(sites) - 1)
+            jitter = rng.randint(-5000, 5000) if typical < 1_000_000 else 0
             events.append({
-                "timestamp":         t.strftime("%Y-%m-%d %H:%M:%S"),
+                "timestamp":         self._mock_time(since, now, fraction, rng),
                 "domain":            domain,
                 "category":          cat,
-                "bytes_transferred": b + random.randint(-5000, 5000),
-            })
-
-        # Add suspicious browsing in the afternoon
-        for domain, cat, b in suspicious_sites:
-            t += timedelta(minutes=random.randint(10, 30))
-            events.append({
-                "timestamp":         t.strftime("%Y-%m-%d %H:%M:%S"),
-                "domain":            domain,
-                "category":          cat,
-                "bytes_transferred": b,
+                "bytes_transferred": max(typical + jitter, 0),
             })
 
         return sorted(events, key=lambda x: x["timestamp"])

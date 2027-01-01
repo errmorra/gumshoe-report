@@ -2,7 +2,9 @@
 PDF Report Generator — produces a formatted investigation report using ReportLab.
 """
 
+import re
 from datetime import datetime
+from xml.sax.saxutils import escape as _xml_escape
 
 from engine.config import RiskConfig
 
@@ -34,6 +36,18 @@ RISK_COLORS = {
     "MEDIUM":   CLR_YELLOW,
     "LOW":      CLR_GREEN,
 }
+
+def _esc(value) -> str:
+    """Escape a value for safe interpolation into ReportLab Paragraph XML.
+
+    Log-derived fields (usernames, domains, document names, locations,
+    error strings) are attacker-influenced: unescaped, they can crash
+    generation or inject formatting into the report. Control characters
+    are stripped as well.
+    """
+    text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", str(value))
+    return _xml_escape(text, {'"': "&quot;"})
+
 
 RISK_HEX = {
     "CRITICAL": "#C0392B",
@@ -120,8 +134,8 @@ def _risk_score_table(risk_report: dict, styles: dict):
     clr   = RISK_COLORS.get(level, CLR_BLUE)
     hex_c = RISK_HEX.get(level, "#2980B9")
 
-    score_p = Paragraph(f'<font color="{hex_c}"><b>{score}</b></font>/100', styles["score_label"])
-    level_p = Paragraph(f'<font color="{hex_c}"><b>{level} RISK</b></font>', styles["risk_label"])
+    score_p = Paragraph(f'<font color="{hex_c}"><b>{_esc(score)}</b></font>/100', styles["score_label"])
+    level_p = Paragraph(f'<font color="{hex_c}"><b>{_esc(level)} RISK</b></font>', styles["risk_label"])
 
     tbl = Table([[score_p], [level_p]], colWidths=[6.5*inch])
     tbl.setStyle(TableStyle([
@@ -137,10 +151,10 @@ def _risk_score_table(risk_report: dict, styles: dict):
 
 def _data_table(headers: list, rows: list, styles: dict, col_widths=None):
     """Generic styled data table."""
-    header_row = [Paragraph(h, styles["table_header"]) for h in headers]
+    header_row = [Paragraph(_esc(h), styles["table_header"]) for h in headers]
     data = [header_row]
     for row in rows:
-        data.append([Paragraph(str(c), styles["table_cell"]) for c in row])
+        data.append([Paragraph(_esc(c), styles["table_cell"]) for c in row])
 
     tbl = Table(data, colWidths=col_widths, repeatRows=1)
     style = TableStyle([
@@ -212,7 +226,7 @@ def generate_pdf_report(
         [Paragraph("INVESTIGATION REPORT",  styles["cover_title"])],
         [Spacer(1, 0.2*inch)],
         [HRFlowable(width="80%", thickness=1, color=colors.HexColor("#5D6D7E"), spaceAfter=12)],
-        [Paragraph(f"Subject: <b>{username.upper()}</b>", styles["cover_sub"])],
+        [Paragraph(f"Subject: <b>{_esc(username.upper())}</b>", styles["cover_sub"])],
         [Paragraph(f"Investigation Period: {since.strftime('%Y-%m-%d %H:%M')} — {datetime.now().strftime('%Y-%m-%d %H:%M')}", styles["cover_meta"])],
         [Paragraph(f"Report Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}", styles["cover_meta"])],
         [Spacer(1, 0.15*inch)],
@@ -243,9 +257,9 @@ def generate_pdf_report(
         header_row = [Paragraph(h, styles["table_header"]) for h in ["SEVERITY", "CATEGORY", "INDICATOR DESCRIPTION"]]
         ind_data = [header_row] + [
             [
-                Paragraph(f'<font color="{"#C0392B" if i["severity"]=="HIGH" else "#E67E22" if i["severity"]=="MEDIUM" else "#27AE60"}"><b>{i["severity"]}</b></font>', styles["table_cell"]),
-                Paragraph(i["category"],    styles["table_cell"]),
-                Paragraph(i["description"], styles["table_cell"]),
+                Paragraph(f'<font color="{"#C0392B" if i["severity"]=="HIGH" else "#E67E22" if i["severity"]=="MEDIUM" else "#27AE60"}"><b>{_esc(i["severity"])}</b></font>', styles["table_cell"]),
+                Paragraph(_esc(i["category"]),    styles["table_cell"]),
+                Paragraph(_esc(i["description"]), styles["table_cell"]),
             ]
             for i in risk_report["indicators"]
         ]
@@ -283,11 +297,16 @@ def generate_pdf_report(
         status_rows = []
         for src in source_status.values():
             label, clr = STATUS_LABELS.get(src["status"], (src["status"].upper(), "#2C3E50"))
+            notes = [src["error"]] if src.get("error") else []
+            if src.get("dropped_records"):
+                notes.append(f'{src["dropped_records"]} malformed record(s) dropped')
+            if src.get("truncated"):
+                notes.append("result may be truncated (full page returned)")
             status_rows.append([
-                Paragraph(src["name"], styles["table_cell"]),
-                Paragraph(f'<font color="{clr}"><b>{label}</b></font>', styles["table_cell"]),
-                Paragraph(str(src["events"]), styles["table_cell"]),
-                Paragraph(src.get("error") or "—", styles["table_cell"]),
+                Paragraph(_esc(src["name"]), styles["table_cell"]),
+                Paragraph(f'<font color="{clr}"><b>{_esc(label)}</b></font>', styles["table_cell"]),
+                Paragraph(_esc(src["events"]), styles["table_cell"]),
+                Paragraph(_esc("; ".join(notes) or "—"), styles["table_cell"]),
             ])
         status_tbl = Table([header_row] + status_rows,
                            colWidths=[1.2*inch, 1.2*inch, 0.7*inch, 3.4*inch],
@@ -306,15 +325,24 @@ def generate_pdf_report(
         story.append(status_tbl)
 
         failed = [s["name"] for s in source_status.values() if s["status"] == "failed"]
-        if failed:
+        incomplete = [s["name"] for s in source_status.values()
+                      if s.get("truncated") or s.get("dropped_records")]
+        if failed or incomplete:
             warn_style = ParagraphStyle(
                 "Warn", parent=styles["body"],
                 textColor=CLR_RED, fontName="Helvetica-Bold",
             )
             story.append(Spacer(1, 6))
+            problems = []
+            if failed:
+                problems.append(f"{len(failed)} data source(s) failed ({', '.join(failed)})")
+            if incomplete:
+                problems.append(
+                    f"{len(incomplete)} source(s) returned incomplete data "
+                    f"({', '.join(incomplete)}: truncated and/or malformed records dropped)")
             story.append(Paragraph(
-                f"WARNING: {len(failed)} data source(s) failed ({', '.join(failed)}). "
-                "This report is based on incomplete data and the risk score may be understated.",
+                _esc("WARNING: " + "; ".join(problems) + ". "
+                     "This report is based on incomplete data and the risk score may be understated."),
                 warn_style,
             ))
 
@@ -329,14 +357,14 @@ def generate_pdf_report(
             res_clr = "#27AE60" if e["result"] == "SUCCESS" else "#C0392B"
             mfa_clr = "#27AE60" if e.get("mfa_used") else "#E67E22"
             rows.append([
-                e["timestamp"],
-                e["workstation"],
-                e["source_ip"],
-                f'<font color="{res_clr}"><b>{e["result"]}</b></font>',
+                _esc(e["timestamp"]),
+                _esc(e["workstation"]),
+                _esc(e["source_ip"]),
+                f'<font color="{res_clr}"><b>{_esc(e["result"])}</b></font>',
                 f'<font color="{mfa_clr}">{"YES" if e.get("mfa_used") else "NO"}</font>',
             ])
         formatted_rows = [
-            [Paragraph(str(c), styles["table_cell"]) for c in row]
+            [Paragraph(c, styles["table_cell"]) for c in row]
             for row in rows
         ]
         header_row = [Paragraph(h, styles["table_header"])
@@ -375,9 +403,9 @@ def generate_pdf_report(
             bytes_str = f"{mb:,.1f} MB" if mb >= 1 else f"{e['bytes_transferred']:,} B"
             bytes_clr = "#C0392B" if e["bytes_transferred"] > config.upload_threshold_bytes else "#2C3E50"
             proxy_rows.append([
-                Paragraph(e["timestamp"], styles["table_cell"]),
-                Paragraph(e["domain"], styles["table_cell"]),
-                Paragraph(f'<font color="{cat_clr}"><b>{e["category"]}</b></font>', styles["table_cell"]),
+                Paragraph(_esc(e["timestamp"]), styles["table_cell"]),
+                Paragraph(_esc(e["domain"]), styles["table_cell"]),
+                Paragraph(f'<font color="{cat_clr}"><b>{_esc(e["category"])}</b></font>', styles["table_cell"]),
                 Paragraph(f'<font color="{bytes_clr}">{bytes_str}</font>', styles["table_cell"]),
             ])
         header_row = [Paragraph(h, styles["table_header"])
@@ -411,10 +439,10 @@ def generate_pdf_report(
             dir_clr = "#2980B9" if e["direction"] == "ENTRY" else "#16A085"
             res_clr = "#27AE60" if e["result"] == "GRANTED" else "#C0392B"
             badge_rows.append([
-                Paragraph(e["timestamp"], styles["table_cell"]),
-                Paragraph(e["location"],  styles["table_cell"]),
-                Paragraph(f'<font color="{dir_clr}"><b>{e["direction"]}</b></font>', styles["table_cell"]),
-                Paragraph(f'<font color="{res_clr}"><b>{e["result"]}</b></font>', styles["table_cell"]),
+                Paragraph(_esc(e["timestamp"]), styles["table_cell"]),
+                Paragraph(_esc(e["location"]),  styles["table_cell"]),
+                Paragraph(f'<font color="{dir_clr}"><b>{_esc(e["direction"])}</b></font>', styles["table_cell"]),
+                Paragraph(f'<font color="{res_clr}"><b>{_esc(e["result"])}</b></font>', styles["table_cell"]),
             ])
         header_row = [Paragraph(h, styles["table_header"])
                       for h in ["TIMESTAMP", "LOCATION", "DIRECTION", "RESULT"]]
@@ -449,12 +477,12 @@ def generate_pdf_report(
             doc_clr = "#C0392B" if any(kw in e["document_name"].lower() for kw in sensitive_kw) else "#2C3E50"
             vol_clr = "#C0392B" if total_p > 50 else "#2C3E50"
             print_rows.append([
-                Paragraph(e["timestamp"],   styles["table_cell"]),
-                Paragraph(e["printer"],     styles["table_cell"]),
-                Paragraph(f'<font color="{doc_clr}">{e["document_name"]}</font>', styles["table_cell"]),
-                Paragraph(f'<font color="{vol_clr}">{e["pages"]}</font>', styles["table_cell"]),
-                Paragraph(f'<font color="{vol_clr}">{e.get("copies",1)}</font>', styles["table_cell"]),
-                Paragraph(f'<font color="{vol_clr}"><b>{total_p}</b></font>', styles["table_cell"]),
+                Paragraph(_esc(e["timestamp"]),   styles["table_cell"]),
+                Paragraph(_esc(e["printer"]),     styles["table_cell"]),
+                Paragraph(f'<font color="{doc_clr}">{_esc(e["document_name"])}</font>', styles["table_cell"]),
+                Paragraph(f'<font color="{vol_clr}">{_esc(e["pages"])}</font>', styles["table_cell"]),
+                Paragraph(f'<font color="{vol_clr}">{_esc(e.get("copies",1))}</font>', styles["table_cell"]),
+                Paragraph(f'<font color="{vol_clr}"><b>{_esc(total_p)}</b></font>', styles["table_cell"]),
             ])
         header_row = [Paragraph(h, styles["table_header"])
                       for h in ["TIMESTAMP", "PRINTER", "DOCUMENT NAME", "PGS", "COPIES", "TOTAL"]]

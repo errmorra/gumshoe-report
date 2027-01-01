@@ -51,26 +51,36 @@ class TestMockData(unittest.TestCase):
                 self.assertEqual(set(e), EXPECTED_KEYS[cls], cls.__name__)
 
     def test_mock_data_is_deterministic(self):
-        a = ADConnector(mock=True).fetch("jsmith", SINCE)
-        b = ADConnector(mock=True).fetch("jsmith", SINCE)
+        now = SINCE + timedelta(hours=24)
+        a = ADConnector(mock=True).fetch("jsmith", SINCE, now)
+        b = ADConnector(mock=True).fetch("jsmith", SINCE, now)
         self.assertEqual(a, b)
 
 
 class TestEnvFallback(unittest.TestCase):
-    def test_unconfigured_live_mode_falls_back_to_mock(self):
+    def test_unconfigured_live_mode_fails_closed_by_default(self):
         with patch.dict(os.environ, {}, clear=True):
             for cls in ALL_CONNECTORS:
                 conn = cls(mock=False)
                 events = conn.fetch("jsmith", SINCE)
+                self.assertEqual(conn.status, "failed", cls.__name__)
+                self.assertEqual(events, [], cls.__name__)
+                self.assertIn("not set", conn.error)
+
+    def test_partial_configuration_also_fails_closed(self):
+        with patch.dict(os.environ, {"AD_API_BASE": "https://siem.example"}, clear=True):
+            conn = ADConnector(mock=False)
+            self.assertEqual(conn.fetch("jsmith", SINCE), [])
+            self.assertEqual(conn.status, "failed")
+
+    def test_mock_fallback_only_when_explicitly_allowed(self):
+        with patch.dict(os.environ, {}, clear=True):
+            for cls in ALL_CONNECTORS:
+                conn = cls(mock=False, allow_mock_fallback=True)
+                events = conn.fetch("jsmith", SINCE)
                 self.assertEqual(conn.status, "mock-fallback", cls.__name__)
                 self.assertGreater(len(events), 0, cls.__name__)
                 self.assertIn("not set", conn.error)
-
-    def test_partial_configuration_also_falls_back(self):
-        with patch.dict(os.environ, {"AD_API_BASE": "https://siem.example"}, clear=True):
-            conn = ADConnector(mock=False)
-            conn.fetch("jsmith", SINCE)
-            self.assertEqual(conn.status, "mock-fallback")
 
 
 class TestLiveFetch(unittest.TestCase):
@@ -107,8 +117,9 @@ class TestLiveFetch(unittest.TestCase):
                 self.assertEqual(conn.status, "failed")
 
     def test_successful_fetch_normalises_events(self):
+        recent = (datetime.now() - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S")
         payload = {"events": [{
-            "event_time":    "2026-06-11T23:15:00Z",
+            "event_time":    recent,
             "computer_name": "WKS-01",
             "ip_address":    "203.0.113.7",
             "logon_result":  "success",
@@ -121,7 +132,7 @@ class TestLiveFetch(unittest.TestCase):
                 events = conn.fetch("jsmith", SINCE)
         self.assertEqual(conn.status, "ok")
         self.assertEqual(events, [{
-            "timestamp":   "2026-06-11 23:15:00",  # ISO 8601 normalised
+            "timestamp":   recent.replace("T", " "),  # ISO 8601 normalised
             "workstation": "WKS-01",
             "source_ip":   "203.0.113.7",
             "result":      "SUCCESS",
@@ -134,7 +145,9 @@ class TestTimestampCleaning(unittest.TestCase):
         clean = BaseConnector._clean_timestamp
         self.assertEqual(clean("2026-06-11 09:30:00"),  "2026-06-11 09:30:00")
         self.assertEqual(clean("2026-06-11T09:30:00"),  "2026-06-11 09:30:00")
-        self.assertEqual(clean("2026-06-11T09:30:00Z"), "2026-06-11 09:30:00")
+        # Aware inputs are converted to local time, not stripped (the
+        # exact local result is covered with a fixed TZ in test_hardening).
+        self.assertNotEqual(clean("2026-06-11T09:30:00Z"), "")
         self.assertEqual(clean(datetime(2026, 6, 11, 9, 30)), "2026-06-11 09:30:00")
         self.assertEqual(clean(""), "")
         self.assertEqual(clean(None), "")

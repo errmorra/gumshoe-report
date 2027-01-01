@@ -3,14 +3,17 @@ Badge Connector — fetches physical access events from the access control syste
 
 Live mode  : calls the badge/access-control REST API
 Mock mode  : returns realistic synthetic events
-Fallback   : if BADGE_API_BASE / BADGE_API_KEY are not set, mock data is used
+Fallback   : if BADGE_API_BASE / BADGE_API_KEY are not set the source FAILS
+             (fail-closed) unless --allow-mock-fallback was passed
 """
 
-import random
 import requests
 from datetime import datetime
 
 from connectors.base import BaseConnector
+
+_ENTRY_VALUES = {"in", "entry", "enter", "inbound", "ingress"}
+_GRANTED_VALUES = {"granted", "ok", "success", "allowed", "true", "permit"}
 
 
 class BadgeConnector(BaseConnector):
@@ -19,55 +22,55 @@ class BadgeConnector(BaseConnector):
     NAME     = "Badge Access"
     ENV_BASE = "BADGE_API_BASE"
     ENV_KEY  = "BADGE_API_KEY"
+    LIMIT    = 1000
 
     # ── live ──────────────────────────────────────────────────────────────────
-    def _live_fetch(self, username: str, since: datetime) -> list[dict]:
+    def _live_fetch(self, username: str, since: datetime, now: datetime) -> list[dict]:
         url = f"{self.api_base}/access-events"
-        params = {"employee_id": username, "since": since.isoformat()}
+        params = {"employee_id": username, "since": since.isoformat(),
+                  "limit": self.LIMIT}
         headers = {"X-API-Key": self.api_key}
         resp = requests.get(url, params=params, headers=headers, timeout=10)
         resp.raise_for_status()
-        return [self._normalise(e) for e in resp.json().get("events", [])]
+        return self._process_records(resp.json().get("events", []))
 
     @classmethod
     def _normalise(cls, raw: dict) -> dict:
+        if not isinstance(raw, dict):
+            raise ValueError(f"record is not an object: {raw!r}")
+        direction = str(raw.get("direction", "")).strip().lower()
+        result = str(raw.get("access_result", "")).strip().lower()
         return {
             "timestamp": cls._clean_timestamp(raw.get("event_time", "")),
-            "location":  raw.get("door_name", raw.get("location", "UNKNOWN")),
-            "direction": "ENTRY" if raw.get("direction") in ("in", "entry") else "EXIT",
-            "result":    "GRANTED" if raw.get("access_result") in ("granted", "ok") else "DENIED",
+            "location":  cls._text(raw.get("door_name", raw.get("location")), "UNKNOWN"),
+            "direction": "ENTRY" if direction in _ENTRY_VALUES else "EXIT",
+            "result":    "GRANTED" if result in _GRANTED_VALUES else "DENIED",
         }
 
     # ── mock ──────────────────────────────────────────────────────────────────
-    def _mock_data(self, username: str, since: datetime) -> list[dict]:
-        random.seed(hash(username + "badge") % 2**31)
+    def _mock_data(self, username: str, since: datetime, now: datetime) -> list[dict]:
+        rng = self._rng(username)
 
-        events = []
-
+        # (window fraction, location, direction, result)
         schedule = [
-            # (hour, min, location, direction, result)
-            (8, 22,  "Main Lobby — Turnstile A",          "ENTRY",  "GRANTED"),
-            (8, 24,  "Floor 4 — Engineering Suite",        "ENTRY",  "GRANTED"),
-            (12, 5,  "Floor 4 — Engineering Suite",        "EXIT",   "GRANTED"),
-            (12, 6,  "Cafeteria — Level 1",                "ENTRY",  "GRANTED"),
-            (12, 58, "Cafeteria — Level 1",                "EXIT",   "GRANTED"),
-            (13, 0,  "Floor 4 — Engineering Suite",        "ENTRY",  "GRANTED"),
+            (0.05, "Main Lobby — Turnstile A",           "ENTRY", "GRANTED"),
+            (0.06, "Floor 4 — Engineering Suite",        "ENTRY", "GRANTED"),
+            (0.30, "Floor 4 — Engineering Suite",        "EXIT",  "GRANTED"),
+            (0.31, "Cafeteria — Level 1",                "ENTRY", "GRANTED"),
+            (0.38, "Cafeteria — Level 1",                "EXIT",  "GRANTED"),
+            (0.39, "Floor 4 — Engineering Suite",        "ENTRY", "GRANTED"),
             # Suspicious: tried to access restricted server room
-            (15, 34, "Floor 3 — SERVER ROOM (RESTRICTED)", "ENTRY",  "DENIED"),
-            (15, 35, "Floor 3 — SERVER ROOM (RESTRICTED)", "ENTRY",  "DENIED"),
-            # After-hours re-entry (very late)
-            (22, 47, "Main Lobby — Turnstile A",           "ENTRY",  "GRANTED"),
-            (22, 49, "Floor 4 — Engineering Suite",        "ENTRY",  "GRANTED"),
-            (23, 58, "Main Lobby — Turnstile A",           "EXIT",   "GRANTED"),
+            (0.55, "Floor 3 — SERVER ROOM (RESTRICTED)", "ENTRY", "DENIED"),
+            (0.56, "Floor 3 — SERVER ROOM (RESTRICTED)", "ENTRY", "DENIED"),
+            # Late re-entry near the end of the window
+            (0.88, "Main Lobby — Turnstile A",           "ENTRY", "GRANTED"),
+            (0.90, "Floor 4 — Engineering Suite",        "ENTRY", "GRANTED"),
+            (0.97, "Main Lobby — Turnstile A",           "EXIT",  "GRANTED"),
         ]
-
-        for hour, minute, loc, direction, result in schedule:
-            t = since.replace(hour=hour, minute=minute, second=random.randint(0, 59), microsecond=0)
-            events.append({
-                "timestamp": t.strftime("%Y-%m-%d %H:%M:%S"),
-                "location":  loc,
-                "direction": direction,
-                "result":    result,
-            })
-
+        events = [{
+            "timestamp": self._mock_time(since, now, fraction, rng),
+            "location":  loc,
+            "direction": direction,
+            "result":    result,
+        } for fraction, loc, direction, result in schedule]
         return sorted(events, key=lambda x: x["timestamp"])
