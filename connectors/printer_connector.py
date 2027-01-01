@@ -3,10 +3,10 @@ Printer Connector — fetches print-job records from the print management server
 
 Live mode  : calls PaperCut / PrintAudit / CUPS REST API
 Mock mode  : returns synthetic print-job records
-Fallback   : if PRINT_API_BASE / PRINT_API_KEY are not set, mock data is used
+Fallback   : if PRINT_API_BASE / PRINT_API_KEY are not set the source FAILS
+             (fail-closed) unless --allow-mock-fallback was passed
 """
 
-import random
 import requests
 from datetime import datetime
 
@@ -19,52 +19,50 @@ class PrinterConnector(BaseConnector):
     NAME     = "Print Jobs"
     ENV_BASE = "PRINT_API_BASE"
     ENV_KEY  = "PRINT_API_KEY"
+    LIMIT    = 1000
 
     # ── live ──────────────────────────────────────────────────────────────────
-    def _live_fetch(self, username: str, since: datetime) -> list[dict]:
+    def _live_fetch(self, username: str, since: datetime, now: datetime) -> list[dict]:
         url = f"{self.api_base}/jobs"
-        params = {"username": username, "from_date": since.isoformat()}
+        params = {"username": username, "from_date": since.isoformat(),
+                  "limit": self.LIMIT}
         headers = {"X-API-Key": self.api_key}
         resp = requests.get(url, params=params, headers=headers, timeout=10)
         resp.raise_for_status()
-        return [self._normalise(e) for e in resp.json().get("jobs", [])]
+        return self._process_records(resp.json().get("jobs", []))
 
     @classmethod
     def _normalise(cls, raw: dict) -> dict:
+        if not isinstance(raw, dict):
+            raise ValueError(f"record is not an object: {raw!r}")
         return {
             "timestamp":     cls._clean_timestamp(raw.get("submitted_at", "")),
-            "printer":       raw.get("printer_name", "UNKNOWN"),
-            "document_name": raw.get("document", raw.get("job_name", "Unnamed")),
-            "pages":         int(raw.get("total_pages", 0)),
-            "copies":        int(raw.get("copies", 1)),
+            "printer":       cls._text(raw.get("printer_name"), "UNKNOWN"),
+            "document_name": cls._text(raw.get("document", raw.get("job_name")), "Unnamed"),
+            "pages":         cls._int_value(raw.get("total_pages", 0), "total_pages"),
+            "copies":        cls._int_value(raw.get("copies", 1), "copies"),
         }
 
     # ── mock ──────────────────────────────────────────────────────────────────
-    def _mock_data(self, username: str, since: datetime) -> list[dict]:
-        random.seed(hash(username + "print") % 2**31)
+    def _mock_data(self, username: str, since: datetime, now: datetime) -> list[dict]:
+        rng = self._rng(username)
 
+        # (window fraction, printer, document, pages, copies)
         jobs = [
-            # (hour, min, printer, document, pages, copies)
-            (9,  10, "HP-LaserJet-FL4",  "Sprint-42-Planning.docx",          4,  1),
-            (10, 33, "HP-LaserJet-FL4",  "Meeting-Agenda-Oct.docx",          2,  1),
+            (0.08, "HP-LaserJet-FL4", "Sprint-42-Planning.docx",           4,   1),
+            (0.18, "HP-LaserJet-FL4", "Meeting-Agenda-Oct.docx",           2,   1),
             # Suspicious bulk print jobs
-            (14, 5,  "HP-LaserJet-FL1",  "Customer_Database_Export_FULL.pdf", 312, 1),
-            (14, 22, "HP-LaserJet-FL1",  "SourceCode_Repository_Dump.pdf",   145, 2),
-            (14, 55, "HP-LaserJet-FL1",  "Employee_SSN_Records_2024.pdf",     88, 1),
-            # After-hours print
-            (23, 10, "HP-LaserJet-FL4",  "Confidential_IP_Transfer.pdf",      55, 3),
+            (0.50, "HP-LaserJet-FL1", "Customer_Database_Export_FULL.pdf", 312, 1),
+            (0.54, "HP-LaserJet-FL1", "SourceCode_Repository_Dump.pdf",    145, 2),
+            (0.58, "HP-LaserJet-FL1", "Employee_SSN_Records_2024.pdf",     88,  1),
+            # Late print near the end of the window
+            (0.93, "HP-LaserJet-FL4", "Confidential_IP_Transfer.pdf",      55,  3),
         ]
-
-        events = []
-        for hour, minute, printer, doc, pages, copies in jobs:
-            t = since.replace(hour=hour, minute=minute,
-                              second=random.randint(0, 59), microsecond=0)
-            events.append({
-                "timestamp":     t.strftime("%Y-%m-%d %H:%M:%S"),
-                "printer":       printer,
-                "document_name": doc,
-                "pages":         pages,
-                "copies":        copies,
-            })
-
+        events = [{
+            "timestamp":     self._mock_time(since, now, fraction, rng),
+            "printer":       printer,
+            "document_name": doc,
+            "pages":         pages,
+            "copies":        copies,
+        } for fraction, printer, doc, pages, copies in jobs]
         return sorted(events, key=lambda x: x["timestamp"])

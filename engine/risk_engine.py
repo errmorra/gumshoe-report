@@ -70,10 +70,12 @@ class RiskEngine:
                            if not self._is_internal_ip(e["source_ip"])]
         if external_logins:
             total += 20
+            ips = ", ".join(str(e["source_ip"]) or "(missing)" for e in external_logins)
             indicators.append({
                 "category":    "Authentication",
                 "severity":    "HIGH",
-                "description": f"Login from external IP(s): {', '.join(e['source_ip'] for e in external_logins)}.",
+                "description": f"Login from IP(s) outside internal ranges "
+                               f"(external or unverifiable): {ips}.",
             })
 
         ah_logins = [e for e in successful_logins if self._after_hours(e["timestamp"])]
@@ -217,33 +219,55 @@ class RiskEngine:
             "risk_score":  total,
             "risk_level":  level,
             "indicators":  indicators,
-            "generated":   datetime.now().isoformat(),
+            "generated":   datetime.now().astimezone().isoformat(),
         }
 
     # ── helpers ───────────────────────────────────────────────────────────────
-    @staticmethod
-    def _is_internal_ip(ip_str: str) -> bool:
-        """True for RFC 1918 / loopback / link-local addresses.
+    # Explicit internal-range policy. ipaddress.is_private is NOT used: it
+    # also covers documentation/reserved ranges, which must not be trusted.
+    _INTERNAL_NETWORKS = tuple(ipaddress.ip_network(cidr) for cidr in (
+        "10.0.0.0/8",        # RFC 1918
+        "172.16.0.0/12",     # RFC 1918
+        "192.168.0.0/16",    # RFC 1918
+        "127.0.0.0/8",       # loopback
+        "169.254.0.0/16",    # link-local
+        "100.64.0.0/10",     # CGNAT shared address space
+        "::1/128",           # IPv6 loopback
+        "fe80::/10",         # IPv6 link-local
+        "fc00::/7",          # IPv6 unique-local
+    ))
 
-        Unparseable addresses are treated as NOT internal so they surface
-        as an indicator rather than being silently trusted.
+    @classmethod
+    def _is_internal_ip(cls, ip_str) -> bool:
+        """True only for RFC 1918 / loopback / link-local / CGNAT / ULA.
+
+        Documentation (192.0.2.0/24, 203.0.113.0/24, ...), reserved,
+        unspecified (0.0.0.0), missing, and unparseable addresses are NOT
+        internal — unknown surfaces as an indicator rather than being
+        silently trusted.
         """
         try:
-            return ipaddress.ip_address(ip_str).is_private
+            ip = ipaddress.ip_address(str(ip_str).strip())
         except ValueError:
             return False
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        return any(ip.version == net.version and ip in net
+                   for net in cls._INTERNAL_NETWORKS)
 
     @staticmethod
     def _parse_timestamp(timestamp_str: str) -> datetime | None:
-        """Parse both our canonical format and ISO 8601 variants."""
+        """Parse canonical/ISO 8601 timestamps; aware inputs are converted
+        to local time so after-hours checks use the local hour."""
         try:
             return datetime.strptime(timestamp_str, "%Y-%m-%d %H:%M:%S")
         except (ValueError, TypeError):
             pass
         try:
-            return datetime.fromisoformat(str(timestamp_str).replace("Z", "+00:00"))
+            parsed = datetime.fromisoformat(str(timestamp_str).replace("Z", "+00:00"))
         except (ValueError, TypeError):
             return None
+        return parsed.astimezone().replace(tzinfo=None) if parsed.tzinfo else parsed
 
     def _after_hours(self, timestamp_str: str) -> bool:
         dt = self._parse_timestamp(timestamp_str)

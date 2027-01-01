@@ -45,6 +45,17 @@ def disable_colors():
         globals()[name] = ""
 
 
+_ANSI_RE = re.compile(r"\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
+_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def clean_text(value) -> str:
+    """Strip ANSI escape sequences and control characters from log-derived
+    fields before terminal display, so a hostile domain/document name
+    cannot spoof or recolour the analyst's terminal output."""
+    return _CONTROL_RE.sub("", _ANSI_RE.sub("", str(value)))
+
+
 def safe_filename_part(username: str) -> str:
     """Sanitise a username for safe use inside output filenames
     (blocks path traversal like '../../etc/passwd')."""
@@ -71,15 +82,22 @@ def print_source_status(source_status: dict):
     """One line per data source so analysts can see exactly what was queried."""
     for source in source_status.values():
         count = f"{source['events']} event(s)"
+        name = clean_text(source["name"])
+        extras = []
+        if source.get("dropped_records"):
+            extras.append(f"{source['dropped_records']} malformed record(s) dropped")
+        if source.get("truncated"):
+            extras.append("may be truncated (full page returned)")
+        suffix = f" {YELLOW}[{'; '.join(extras)}]{RESET}" if extras else ""
         if source["status"] == "ok":
-            print(f"  {GREEN}✓{RESET} {source['name']:<14} {count:<14} {DIM}(live){RESET}")
+            print(f"  {GREEN}✓{RESET} {name:<14} {count:<14} {DIM}(live){RESET}{suffix}")
         elif source["status"] == "mock":
-            print(f"  {GREEN}✓{RESET} {source['name']:<14} {count:<14} {DIM}(simulated){RESET}")
+            print(f"  {GREEN}✓{RESET} {name:<14} {count:<14} {DIM}(simulated){RESET}{suffix}")
         elif source["status"] == "mock-fallback":
-            print(f"  {YELLOW}⚠{RESET} {source['name']:<14} {count:<14} "
-                  f"{YELLOW}(simulated fallback — {source['error']}){RESET}")
+            print(f"  {YELLOW}⚠{RESET} {name:<14} {count:<14} "
+                  f"{YELLOW}(simulated fallback — {clean_text(source['error'])}){RESET}{suffix}")
         else:  # failed
-            print(f"  {RED}✗{RESET} {source['name']:<14} {RED}FAILED — {source['error']}{RESET}")
+            print(f"  {RED}✗{RESET} {name:<14} {RED}FAILED — {clean_text(source['error'])}{RESET}{suffix}")
 
 
 def print_logins(logins: list):
@@ -92,8 +110,9 @@ def print_logins(logins: list):
     for e in logins:
         result_col = GREEN if e["result"] == "SUCCESS" else RED
         mfa_col    = GREEN if e.get("mfa_used") else YELLOW
-        print(f"  {e['timestamp']:<22} {e['workstation']:<20} {e['source_ip']:<18} "
-              f"{result_col}{e['result']:<10}{RESET} "
+        print(f"  {clean_text(e['timestamp']):<22} {clean_text(e['workstation']):<20} "
+              f"{clean_text(e['source_ip']):<18} "
+              f"{result_col}{clean_text(e['result']):<10}{RESET} "
               f"{mfa_col}{'YES' if e.get('mfa_used') else 'NO'}{RESET}")
 
 
@@ -107,8 +126,8 @@ def print_proxy(proxy: list):
     for e in proxy:
         cat_col = RED if e["category"] in ("Malware","Data Exfil","Hacking","Anonymizer") else (
                   YELLOW if e["category"] in ("Cloud Storage","File Sharing","Social Media") else RESET)
-        print(f"  {e['timestamp']:<22} {e['domain'][:34]:<35} "
-              f"{cat_col}{e['category']:<20}{RESET} {e['bytes_transferred']:>9,}")
+        print(f"  {clean_text(e['timestamp']):<22} {clean_text(e['domain'])[:34]:<35} "
+              f"{cat_col}{clean_text(e['category']):<20}{RESET} {e['bytes_transferred']:>9,}")
 
 
 def print_badge(badge: list):
@@ -121,8 +140,8 @@ def print_badge(badge: list):
     for e in badge:
         dir_col = GREEN if e["direction"] == "ENTRY" else CYAN
         res_col = GREEN if e["result"] == "GRANTED" else RED
-        print(f"  {e['timestamp']:<22} {e['location']:<30} "
-              f"{dir_col}{e['direction']:<12}{RESET} {res_col}{e['result']}{RESET}")
+        print(f"  {clean_text(e['timestamp']):<22} {clean_text(e['location']):<30} "
+              f"{dir_col}{clean_text(e['direction']):<12}{RESET} {res_col}{clean_text(e['result'])}{RESET}")
 
 
 def print_printing(printing: list):
@@ -134,7 +153,8 @@ def print_printing(printing: list):
     print(f"  {'─'*22} {'─'*20} {'─'*35} {'─'*6} {'─'*7}")
     for e in printing:
         page_col = RED if e["pages"] * e.get("copies", 1) > 50 else RESET
-        print(f"  {e['timestamp']:<22} {e['printer']:<20} {e['document_name'][:34]:<35} "
+        print(f"  {clean_text(e['timestamp']):<22} {clean_text(e['printer']):<20} "
+              f"{clean_text(e['document_name'])[:34]:<35} "
               f"{page_col}{e['pages']:>6} {e.get('copies',1):>7}{RESET}")
 
 
@@ -146,19 +166,26 @@ def print_risk_summary(report: dict, source_status: dict):
     bar_col = RED if level in ("CRITICAL","HIGH") else (YELLOW if level == "MEDIUM" else GREEN)
     bar = "█" * bar_len + "░" * (50 - bar_len)
 
-    print(f"\n  Overall Risk Score : {bar_col}{BOLD}{score}/100{RESET}  {level}")
+    print(f"\n  Overall Risk Score : {bar_col}{BOLD}{score}/100{RESET}  {clean_text(level)}")
     print(f"  {bar_col}{bar}{RESET}\n")
 
-    failed = [s["name"] for s in source_status.values() if s["status"] == "failed"]
+    failed = [clean_text(s["name"]) for s in source_status.values() if s["status"] == "failed"]
     if failed:
         print(f"  {RED}{BOLD}⚠ WARNING:{RESET} {RED}{len(failed)} data source(s) failed "
               f"({', '.join(failed)}) — the risk score may be understated.{RESET}\n")
+    incomplete = [clean_text(s["name"]) for s in source_status.values()
+                  if s.get("truncated") or s.get("dropped_records")]
+    if incomplete:
+        print(f"  {RED}{BOLD}⚠ WARNING:{RESET} {RED}{len(incomplete)} source(s) returned "
+              f"incomplete data ({', '.join(incomplete)}: truncated and/or malformed "
+              f"records dropped) — the risk score may be understated.{RESET}\n")
 
     if report["indicators"]:
         print(f"  {BOLD}Triggered Indicators:{RESET}")
         for ind in report["indicators"]:
             sev_col = RED if ind["severity"] == "HIGH" else YELLOW
-            print(f"    {sev_col}▶{RESET}  [{sev_col}{ind['severity']}{RESET}]  {ind['description']}")
+            print(f"    {sev_col}▶{RESET}  [{sev_col}{clean_text(ind['severity'])}{RESET}]  "
+                  f"{clean_text(ind['description'])}")
     else:
         print(f"  {GREEN}No suspicious indicators detected.{RESET}")
 
@@ -170,25 +197,32 @@ def run_triage(
     dump_json:  bool = False,
     hours:      int = 24,
     config:     RiskConfig | None = None,
+    allow_mock_fallback: bool = False,
 ) -> dict:
     config = config or RiskConfig()
     banner()
-    now   = datetime.now()
+    now   = datetime.now().astimezone()
     since = now - timedelta(hours=hours)
-    print(f"  {WHITE}Target User  :{RESET} {BOLD}{username}{RESET}")
+    print(f"  {WHITE}Target User  :{RESET} {BOLD}{clean_text(username)}{RESET}")
     print(f"  {WHITE}Time Window  :{RESET} {since.strftime('%Y-%m-%d %H:%M')}  →  {now.strftime('%Y-%m-%d %H:%M')}  ({hours}h)")
-    print(f"  {WHITE}Data Mode    :{RESET} {'Simulated (--mock)' if mock else 'Live API (mock fallback if unconfigured)'}")
+    if mock:
+        mode = "Simulated (--mock)"
+    elif allow_mock_fallback:
+        mode = "Live API (mock fallback allowed for unconfigured sources)"
+    else:
+        mode = "Live API (unconfigured sources fail closed)"
+    print(f"  {WHITE}Data Mode    :{RESET} {mode}")
 
     print(f"\n{DIM}  Querying data sources…{RESET}")
     connectors = {
-        "ad":      ADConnector(mock=mock),
-        "proxy":   ProxyConnector(mock=mock),
-        "badge":   BadgeConnector(mock=mock),
-        "printer": PrinterConnector(mock=mock),
+        "ad":      ADConnector(mock=mock, allow_mock_fallback=allow_mock_fallback),
+        "proxy":   ProxyConnector(mock=mock, allow_mock_fallback=allow_mock_fallback),
+        "badge":   BadgeConnector(mock=mock, allow_mock_fallback=allow_mock_fallback),
+        "printer": PrinterConnector(mock=mock, allow_mock_fallback=allow_mock_fallback),
     }
     # Connectors are network-bound and independent — fetch them in parallel.
     with ThreadPoolExecutor(max_workers=len(connectors)) as pool:
-        futures = {key: pool.submit(conn.fetch, username, since)
+        futures = {key: pool.submit(conn.fetch, username, since, now)
                    for key, conn in connectors.items()}
         data = {key: future.result() for key, future in futures.items()}
 
@@ -198,6 +232,8 @@ def run_triage(
             "status": conn.status,
             "events": len(data[key]),
             "error":  conn.error,
+            "dropped_records": conn.dropped_records,
+            "truncated": conn.truncated,
         }
         for key, conn in connectors.items()
     }
@@ -236,12 +272,15 @@ def run_triage(
         json_path = pdf_path.replace(".pdf", ".json")
         payload = {
             "username":      username,
-            "generated":     datetime.now().isoformat(),
+            "generated":     datetime.now().astimezone().isoformat(),
             "window_hours":  hours,
             "window_start":  since.isoformat(),
             "window_end":    now.isoformat(),
             "sources":       source_status,
-            "data_complete": all(s["status"] != "failed" for s in source_status.values()),
+            "data_complete": all(
+                s["status"] != "failed" and not s["truncated"]
+                and not s["dropped_records"]
+                for s in source_status.values()),
             "risk_score":    risk_report["risk_score"],
             "risk_level":    risk_report["risk_level"],
             "indicators":    risk_report["indicators"],
@@ -290,7 +329,8 @@ Exit codes:
   3  --fail-on threshold reached
   130  interrupted
 
-Environment variables for live API mode (mock fallback if unset):
+Environment variables for live API mode (unconfigured sources fail
+closed unless --allow-mock-fallback is passed):
   AD_API_BASE, AD_API_KEY
   PROXY_API_BASE, PROXY_API_KEY
   BADGE_API_BASE, BADGE_API_KEY
@@ -313,6 +353,10 @@ Environment variables for live API mode (mock fallback if unset):
                              "(for scripted pipelines)")
     parser.add_argument("--no-color",  action="store_true",
                         help="Disable ANSI colour output (useful for log redirection)")
+    parser.add_argument("--allow-mock-fallback", action="store_true",
+                        help="In live mode, substitute simulated data for "
+                             "unconfigured sources instead of failing them "
+                             "(default: fail closed)")
 
     args = parser.parse_args()
 
@@ -330,7 +374,7 @@ Environment variables for live API mode (mock fallback if unset):
         try:
             config = load_config(args.config)
         except ConfigError as exc:
-            print(f"{RED}Config error: {exc}{RESET}", file=sys.stderr)
+            print(f"{RED}Config error: {clean_text(exc)}{RESET}", file=sys.stderr)
             sys.exit(2)
 
     try:
@@ -341,15 +385,16 @@ Environment variables for live API mode (mock fallback if unset):
             dump_json  = args.json,
             hours      = args.hours,
             config     = config,
+            allow_mock_fallback = args.allow_mock_fallback,
         )
     except KeyboardInterrupt:
         print(f"\n{YELLOW}  Triage interrupted by user.{RESET}\n")
         sys.exit(130)
     except OSError as exc:
-        print(f"{RED}File error: {exc}{RESET}", file=sys.stderr)
+        print(f"{RED}File error: {clean_text(exc)}{RESET}", file=sys.stderr)
         sys.exit(1)
     except Exception as exc:  # keep analysts out of raw tracebacks
-        print(f"{RED}Unexpected error: {exc.__class__.__name__}: {exc}{RESET}", file=sys.stderr)
+        print(f"{RED}Unexpected error: {exc.__class__.__name__}: {clean_text(exc)}{RESET}", file=sys.stderr)
         sys.exit(1)
 
     if fail_on_triggered(risk_report["risk_level"], args.fail_on):

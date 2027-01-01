@@ -14,9 +14,10 @@ GumShoe Report is a Python CLI tool built for security analysts. Given a usernam
 - **Color-coded terminal output** — Suspicious entries highlighted at a glance; colors auto-disable when piping output
 - **PDF investigation report** — ReportLab-generated case file with cover page, risk summary, indicator table, data source status, and analyst notes section
 - **JSON export** — Raw collected data exportable for SIEM ingestion or further analysis
-- **Mock mode** — Realistic synthetic dataset for demos, training, and CI testing without live API access
-- **Live API ready** — Connector stubs for AD/SIEM, CASB/proxy, badge access control, and PaperCut/print management, with automatic mock fallback when env vars are unset
-- **Data completeness tracking** — Failed data sources are reported prominently in the terminal, PDF, and JSON instead of silently lowering the score
+- **Mock mode** — Deterministic synthetic dataset, generated inside the investigation window, for demos, training, and CI testing without live API access
+- **Live API connectors** — Connector stubs for AD/SIEM, CASB/proxy, badge access control, and PaperCut/print management with documented schemas to adapt to your vendor. Unconfigured sources **fail closed** by default — synthetic data is never mixed into a live investigation unless you pass `--allow-mock-fallback`
+- **Data completeness tracking** — Failed sources, dropped malformed records, and possible truncation (a full page of results) are reported prominently in the terminal, PDF, and JSON instead of silently lowering the score
+- **Untrusted-data safe output** — Log-derived fields are escaped in the PDF report and stripped of ANSI/control characters in terminal output
 - **Pipeline friendly** — `--fail-on high|critical` exit code for scripted triage workflows
 
 ---
@@ -90,6 +91,7 @@ gumshoe jsmith --mock
 ```
 usage: gumshoe [-h] [--mock] [--output OUTPUT] [--json] [--hours N]
                [--config FILE] [--fail-on {high,critical}] [--no-color]
+               [--allow-mock-fallback]
                username
 
 positional arguments:
@@ -104,6 +106,10 @@ options:
   --fail-on {high,critical}
                    Exit with code 3 if the risk level reaches this threshold
   --no-color       Disable ANSI colour output (useful for log redirection)
+  --allow-mock-fallback
+                   In live mode, substitute simulated data for
+                   unconfigured sources instead of failing them
+                   (default: fail closed)
 ```
 
 ### Examples
@@ -145,7 +151,7 @@ python gumshoe.py jdoe --mock --no-color > jdoe_triage.txt
 
 ## Connecting Live APIs
 
-Set environment variables before running. Each connector independently falls back to mock data when its variables are missing — the fallback is clearly flagged in the terminal output, the PDF's *Data Source Status* table, and the JSON `sources` field.
+Set environment variables before running. By default an unconfigured connector **fails closed**: it returns no data, is reported as **FAILED**, and contributes nothing to the score — fabricated events are never mixed into a real investigation. Pass `--allow-mock-fallback` to opt into the old behaviour of substituting simulated data for unconfigured sources; the fallback is then clearly flagged in the terminal output, the PDF's *Data Source Status* table, and the JSON `sources` field.
 
 | Variable | Description |
 |---|---|
@@ -164,9 +170,9 @@ export AD_API_KEY=your-token
 python gumshoe.py jdoe
 ```
 
-If a configured API call fails at runtime, the source is reported as **FAILED** and a prominent warning notes that the risk score may be understated — partial data never silently produces a clean-looking report.
+If a configured API call fails at runtime, the source is reported as **FAILED** and a prominent warning notes that the risk score may be understated — partial data never silently produces a clean-looking report. Individual malformed records are dropped and counted (`dropped_records` in the JSON `sources` field) rather than failing the whole source; if an API returns a full page of results (AD 500, proxy/badge/printer 1000), the source is flagged `truncated` because more events may exist. Live events are also filtered client-side to the investigation window.
 
-Each connector's `_live_fetch()` method documents the expected API response schema. Adapt field mapping in `_normalise()` to match your vendor's output. Vendor timestamps in ISO 8601 (including `T` separators and `Z` suffixes) are normalised automatically.
+Each connector's `_live_fetch()` method documents the expected API response schema. Adapt field mapping in `_normalise()` to match your vendor's output. Enum values are matched case-insensitively. Vendor timestamps in ISO 8601 (including `T` separators and `Z` suffixes) are normalised automatically: timezone-aware timestamps are converted to local time, naive ones are assumed local, and the window start is sent to APIs with its timezone offset.
 
 ---
 
@@ -184,7 +190,7 @@ sensitive_keywords     = ["confidential", "blueprint", "merger"]
 python gumshoe.py jdoe --config myorg.toml
 ```
 
-Unknown keys are rejected so typos don't silently fall back to defaults.
+Unknown keys are rejected so typos don't silently fall back to defaults. Types are validated strictly: keyword/category settings must be lists of strings (a bare string is rejected), booleans don't count as integers, and `after_hours_start` must be greater than `after_hours_end` because business hours wrap midnight (after-hours = at/after `after_hours_start` or before `after_hours_end`).
 
 ---
 
@@ -208,7 +214,8 @@ gumshoe-report/
 │   ├── test_risk_engine.py      # Unit tests for scoring rules
 │   ├── test_connectors.py       # Connector mock/fallback/live tests
 │   ├── test_config.py           # TOML config loading tests
-│   └── test_cli.py              # CLI + end-to-end mock tests
+│   ├── test_cli.py              # CLI + end-to-end mock tests
+│   └── test_hardening.py        # Security/correctness regression tests
 ├── gumshoe.example.toml         # Annotated example config file
 ├── requirements.txt
 ├── requirements-dev.txt
@@ -223,12 +230,12 @@ gumshoe-report/
 
 Scores are additive and capped at 100. Risk levels: **LOW** (0–24) · **MEDIUM** (25–49) · **HIGH** (50–74) · **CRITICAL** (75+)
 
-All thresholds and keyword lists below are the defaults and can be tuned with `--config` (see [Configuration File](#configuration-file)). External IPs are detected per RFC 1918 (`ipaddress.is_private`).
+All thresholds and keyword lists below are the defaults and can be tuned with `--config` (see [Configuration File](#configuration-file)). Internal IPs are an explicit allowlist — RFC 1918, loopback, link-local, CGNAT (100.64.0.0/10), and IPv6 loopback/link-local/unique-local. Everything else (public, documentation/reserved ranges, unspecified, missing, or unparseable) counts as outside internal ranges, so an unknown IP surfaces as an indicator instead of being silently trusted.
 
 | Category | Rule | Points |
 |---|---|---|
 | Authentication | Successful login without MFA | +15 |
-| Authentication | Login from external/public IP | +20 |
+| Authentication | Login from IP outside internal ranges (external or unverifiable) | +20 |
 | Authentication | 3+ failed login attempts | +20 |
 | Authentication | 1–2 failed login attempts | +8 |
 | Temporal | Login outside business hours | +10 |
